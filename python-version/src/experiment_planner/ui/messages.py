@@ -51,7 +51,8 @@ def warning_text(warning):
 def batch_text(batch, template):
     labels = {f["name"]: f.get("label", f["name"]) for f in template.fields}
     kinds = {"new": "常规优化", "exploration": "专门探索", "repeat": "复测", "cross": "交叉布局", "initialization": "初始化"}
-    lines = ["阶段：" + ("模型推荐" if batch["stage"] == "model_driven" else "初始化（数据不足，暂不预测）")]
+    phase = {"bridge": "跨机台桥接实验", "model_driven": "模型推荐"}
+    lines = ["阶段：" + phase.get(batch["stage"], "初始化（数据不足，暂不预测）")]
     req = batch["request"]
     lines.append(f"本轮总名额 {req['n']}；专门探索 {req.get('exploration_count', 0)}；探索强度 {req.get('exploration_strength', 0):g}")
     for i, c in enumerate(batch["candidates"], 1):

@@ -17,6 +17,14 @@ from experiment_planner.engine.reliability import weighted_gaussian_likelihood
 DTYPE = torch.double
 
 
+def numeric_bounds(field):
+    if "bounds" in field:
+        return field["bounds"]
+    if "values" in field:
+        return min(field["values"]), max(field["values"])
+    return 0, 1
+
+
 class Encoder:
     def __init__(self, template):
         self.fields = [p for p in template.parameters if p.get("value_type") != "text" and p.get("use_as_model_input", True)]
@@ -37,7 +45,7 @@ class Encoder:
                 if p.get("value_type") == "category": row.extend(float(value == v) for v in p.get("values", [p.get("fixed_value")]))
                 elif p.get("value_type") == "bool": row.append(float(value))
                 else:
-                    bounds = p.get("bounds", [min(p["values"]), max(p["values"])]) if "values" in p else p.get("bounds", [0, 1])
+                    bounds = numeric_bounds(p)
                     row.append((value - bounds[0]) / (bounds[1] - bounds[0]) if bounds[1] != bounds[0] else 0.0)
             rows.append(row)
         return torch.tensor(rows, dtype=DTYPE).reshape(len(rows), self.width)

@@ -15,10 +15,10 @@ def now(): return datetime.now(timezone.utc).isoformat()
 
 
 class Project:
-    def __init__(self, path):
+    def __init__(self, path, *, read_only=False):
         self.path = Path(path).resolve()
         if not self.path.is_file(): raise ValidationError("项目文件不存在")
-        self.db = sqlite3.connect(self.path, timeout=10)
+        self.db = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=10) if read_only else sqlite3.connect(self.path, timeout=10)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
         try:
@@ -68,6 +68,9 @@ class Project:
 
     @property
     def name(self): return self.db.execute("SELECT name FROM project WHERE id=1").fetchone()[0]
+
+    @property
+    def uid(self): return self.db.execute("SELECT uuid FROM project WHERE id=1").fetchone()[0]
 
     @contextmanager
     def transaction(self, expected=None):
@@ -129,11 +132,18 @@ class Project:
         try: self.db.backup(target)
         finally: target.close()
 
-    def snapshot(self):
+    def transfer_config(self):
+        row = self.db.execute("SELECT payload FROM snapshots WHERE kind='machine_transfer' ORDER BY id DESC LIMIT 1").fetchone()
+        return json.loads(row[0]) if row else None
+
+    def snapshot(self, *, include_transfer=False):
         # A read transaction prevents a mixed revision when another connection writes.
         self.db.execute("BEGIN")
         try:
-            return {"name": self.name, "revision": self.revision, "template": json.loads(self.db.execute("SELECT template FROM project WHERE id=1").fetchone()[0]), "experiments": self.experiments()}
+            result = {"name": self.name, "revision": self.revision, "template": json.loads(self.db.execute("SELECT template FROM project WHERE id=1").fetchone()[0]), "experiments": self.experiments()}
+            if include_transfer:
+                result["transfer"] = self.transfer_config()
+            return result
         finally: self.db.rollback()
 
     def close(self): self.db.close()

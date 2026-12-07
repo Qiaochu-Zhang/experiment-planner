@@ -25,6 +25,10 @@ def export_batch(project, path, *, batch_id=None):
     batch = next((b for b in reversed(batches) if batch_id is None or b["id"] == batch_id), None)
     if not batch or not batch.get("candidates"):
         raise ValidationError("没有可导出的推荐实验，请先计算并保存下一批实验")
+    if "transfer" in batch:
+        from experiment_planner.io.transfer_report import export_transfer
+        export_transfer(batch, "bridge" if batch["stage"] == "bridge" else "recommend", path)
+        return
     snapshot = batch.get("template_snapshot")
     template = Template(snapshot) if snapshot else project.template
     legacy_ids = []

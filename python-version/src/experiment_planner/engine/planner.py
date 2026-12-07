@@ -18,7 +18,7 @@ from experiment_planner.engine.exploration import candidate_statistics, adjusted
 from experiment_planner.domain.input_uncertainty import uncertainty_info, INPUT_UNCERTAINTY_NOTICE
 
 
-def generate(snapshot, request):
+def generate(snapshot, request, *, transfer=None):
     from experiment_planner.engine.runtime import configure_offline_runtime
     configure_offline_runtime()
     template = Template(snapshot["template"])
@@ -30,6 +30,8 @@ def generate(snapshot, request):
     request.validate(template)
     template.require_ratio_configuration()
     check_capabilities(template, request.model)
+    if transfer and uncertainty_info(template):
+        raise CapabilityError("跨机台推荐当前按名义输入运行；如需考虑执行波动，请使用仅新机推荐")
     ax_experiment, ax_mapping = rebuild(template, records, snapshot["name"])
     candidates = []
     exploration_info = {"algorithm": "uncertainty_bonus_v1", "posterior_samples": 128, "objective_scales": None}
@@ -53,7 +55,13 @@ def generate(snapshot, request):
             candidates.append({"conditions": condition, "arrangement": "cross", "cross_members": [n for n, flag in ((a,ca),(b,cb)) if flag]})
         pool = []
     else:
-        pool = candidate_pool(template, request, excluded=[r["actual"] for r in records] + [c["conditions"] for c in candidates])
+        excluded = [r["actual"] for r in records] + [c["conditions"] for c in candidates]
+        pool = transfer.candidates(request, excluded) if transfer else candidate_pool(template, request, excluded=excluded)
+    if transfer:
+        if any(not transfer.supports(c["conditions"]) for c in candidates):
+            raise ValidationError("指定的复测或交叉条件在旧机覆盖之外，请改用仅新机推荐")
+        if not pool and not candidates:
+            raise CapabilityError("没有得到旧机历史支持的新机候选，请使用仅新机推荐或补点")
     coverage = BatchCoverage(template, coverage_variables(template, request) if request.mode != "cross" else [])
     available_coverage = BatchCoverage(template, list(coverage.fields))
     for candidate in candidates:
@@ -66,10 +74,14 @@ def generate(snapshot, request):
     for response in template.responses:
         name = response["name"]
         counts[name] = sum(1 for r in records if r["status"] in ("completed", "partial") and (cell := r["derived"].get(name, r["observations"].get(name))) is not None and cell.get("value") is not None and cell.get("status", "valid") == "valid")
-    initialized = bool(counts) and all(c >= 2 for c in counts.values())
+    initialized = transfer is not None or bool(counts) and all(c >= 2 for c in counts.values())
     stage, notices, reference, datasets, fitted = "initialization", ["初始化：基础响应数据不足，预测尚不可用"], None, {}, None
     if initialized:
-        model, encoder, names, datasets, notices = fit_models(template, records, request.model, request.seed)
+        if transfer:
+            model, encoder, names, datasets = transfer.model, transfer.encoder, transfer.names, transfer.datasets
+            notices = [*transfer.notices, "本批使用跨机台校正后的新机模型，候选限于旧机历史联合覆盖区域。"]
+        else:
+            model, encoder, names, datasets, notices = fit_models(template, records, request.model, request.seed)
         fitted = model, encoder, names
         stage = "model_driven"
         objectives = Objectives(template, names)
@@ -87,6 +99,8 @@ def generate(snapshot, request):
                 if key(condition) not in seen: all_conditions.append(condition); seen.add(key(condition))
         baseline = encoder.encode(all_conditions)
         pending_conditions = [r["actual"] for r in records if r["status"] in ("pending", "running")] + [c["conditions"] for c in candidates]
+        if transfer:
+            pending_conditions = [condition for condition in pending_conditions if transfer.supports(condition)]
         pending = encoder.encode(pending_conditions) if pending_conditions else None
         with torch.no_grad(), torch.random.fork_rng():
             torch.manual_seed(request.seed)
@@ -171,4 +185,13 @@ def generate(snapshot, request):
                 notices.append(f"当前候选池与指定复测中未找到不同取值：{names}。有限采样不证明全空间无法变化；可检查限制或增大候选池。")
         elif coverage_info["requested_variables"]:
             notices.append(f"变量覆盖：本批次（含复测）的 {len(coverage_info['requested_variables'])} 项允许变化参数均出现不同取值。单/双变量限制作用于每条新实验，变化的变量可逐条不同。")
-    return {"revision": snapshot["revision"], "template_version": template.data["template_version"], "request": asdict(request), "stage": stage, "candidates": candidates, "shortfall": shortfall, "notices": notices, "reference_point": reference, "exploration": exploration_info, "variable_coverage": coverage_info, "model_datasets": datasets, "ax_snapshot": ax_snapshot(ax_experiment, ax_mapping), "versions": {p: importlib.metadata.version(p) for p in ("ax-platform", "botorch", "torch")}}
+    report = {"revision": snapshot["revision"], "template_version": template.data["template_version"], "request": asdict(request), "stage": stage, "candidates": candidates, "shortfall": shortfall, "notices": notices, "reference_point": reference, "exploration": exploration_info, "variable_coverage": coverage_info, "model_datasets": datasets, "ax_snapshot": ax_snapshot(ax_experiment, ax_mapping), "versions": {p: importlib.metadata.version(p) for p in ("ax-platform", "botorch", "torch")}}
+    if transfer:
+        from experiment_planner.application.transfer import predict_baseline
+        baseline, _, reason = predict_baseline(template, records, [c["conditions"] for c in candidates],
+                                               request.model, request.seed)
+        report.update(transfer=transfer.provenance(), baseline_model=request.model, baseline_reason=reason)
+        report["request"]["model"] = "machine_transfer_" + transfer.config["method"]
+        for candidate, prediction in zip(candidates, baseline):
+            candidate["target_baseline"] = prediction
+    return report

@@ -93,7 +93,7 @@ class PlannerService:
         if "performed_at" not in kwargs:
             kwargs["performed_at"] = record_time(old)
         new = self.prepare_record(conditions, observations, suggested=old.get("suggested"), **kwargs)
-        for key in ("record_uid", "repeat_of_uid", "baseline_id_uid", "batch_id", "prediction", "arrangement", "changes", "repeat_of", "baseline_id", "cross_members", "prediction_conditions", "last_prediction"):
+        for key in ("record_uid", "repeat_of_uid", "baseline_id_uid", "batch_id", "prediction", "arrangement", "changes", "repeat_of", "baseline_id", "cross_members", "prediction_conditions", "last_prediction", "transfer_predictions", "transfer_bridge"):
             if key in old: new[key] = old[key]
         # Backfill a stable condition snapshot for older recommended records.
         if old.get("prediction") and "prediction_conditions" not in new:
@@ -107,6 +107,87 @@ class PlannerService:
         if snapshot:
             record["last_prediction"] = copy.deepcopy(snapshot)
             record["prediction_evaluation"] = evaluate_record(template or self.project.template, record, snapshot)
+
+    def save_transfer_config(self, source, draft, *, expected_revision):
+        from experiment_planner.application.transfer import prepare_config
+
+        p = self.project
+        with p.transaction(expected_revision):
+            config = {**prepare_config(p, source, draft), "source_snapshot": source}
+            previous = p.transfer_config()
+            if previous and {k: v for k, v in previous.items() if k != "id"} == config:
+                return previous
+            config["id"] = str(uuid.uuid4())
+            p.bump()
+            p.db.execute("INSERT INTO snapshots(revision,kind,payload) VALUES(?,?,?)",
+                         (p.revision, "machine_transfer", encode(config)))
+            p.log("machine_transfer", config["id"], previous and {"id": previous["id"]},
+                  {"id": config["id"], "source_uid": source["uid"], "source_revision": source["revision"],
+                   "calibration_uids": config["calibration_uids"]})
+        self._undo.clear()
+        self._redo.clear()
+        self._history_revision = p.revision
+        return config
+
+    def _freeze_transfer_pair(self, record, *, config, prediction, baseline, metadata, seed, revision):
+        p = self.project
+        transfer = metadata["transfer"]
+        if not config or transfer["config_id"] != config["id"]:
+            raise ValidationError("迁移配置已变化，请重新计算后保存")
+        known = known_results(record)
+        if any(r["name"] in known for r in p.template.responses):
+            raise ValidationError("实验已有基础响应测量值，不能补记为事前迁移预测")
+        if record.get("record_uid") in config["calibration_uids"]:
+            raise ValidationError("已选为桥接校准的实验不能同时保存为本配置的独立验证点")
+        snapshots = record.setdefault("transfer_predictions", [])
+        if any(item["transfer"]["config_id"] == config["id"] for item in snapshots):
+            raise ValidationError("该实验在此迁移配置下已有事前快照")
+        def freeze(values, model):
+            return make_prediction_snapshot(p.template.data, record["actual"], values, model=model,
+                                            seed=seed, revision=revision, source="machine_transfer",
+                                            saved_at=now(), record_uid=record.get("record_uid"),
+                                            known_values=known) if values else None
+        primary = freeze(prediction, "machine_transfer_" + config["method"])
+        if not primary:
+            raise ValidationError("此点没有可保存的迁移预测，请检查旧机条件覆盖")
+        snapshots.append({"migration": primary, "baseline": freeze(baseline, metadata.get("baseline_model")),
+                          "transfer": copy.deepcopy(transfer), "tolerances": config["error_tolerances"]})
+        record["last_prediction"] = primary
+        self._refresh_prediction_score(record)
+
+    @reversible
+    def save_transfer_predictions(self, report):
+        from experiment_planner.domain.errors import StaleVersionError
+
+        p = self.project
+        if report.get("revision") != self._action_revision or report.get("template_version") != p.template.data["template_version"]:
+            raise StaleVersionError("新机项目已修改，请重新计算迁移预测")
+        sources = report.get("source_experiments")
+        conditions, predictions, baseline = (report.get(k) for k in ("conditions", "predictions", "baseline_predictions"))
+        if (not all(isinstance(rows, list) for rows in (sources, conditions, predictions, baseline))
+                or not sources or not len(sources) == len(conditions) == len(predictions) == len(baseline)):
+            raise ValidationError("请选择已录入的待做实验，逐点保存两种事前预测")
+        config = p.transfer_config()
+        changes = []
+        for source, condition, prediction, comparison in zip(sources, conditions, predictions, baseline):
+            old = p.experiment(source["experiment_id"])
+            if old.get("record_uid") != source.get("record_uid") or old["actual"] != condition:
+                raise StaleVersionError(f"实验 {old['id']} 身份或条件已改变，请重新预测")
+            if old["status"] not in ("pending", "running"):
+                raise ValidationError(f"实验 {old['id']} 须为待做或进行中，才能记录事前预测")
+            new = copy.deepcopy(old)
+            self._freeze_transfer_pair(new, config=config, prediction=prediction, baseline=comparison, metadata=report,
+                                       seed=report["seed"], revision=report["revision"])
+            changes.append((old, new))
+        ids = [old["id"] for old, _ in changes]
+        if len(set(ids)) != len(ids):
+            raise ValidationError("验证点不能重复保存")
+        p.bump()
+        for old, new in changes:
+            eid = new.pop("id")
+            p.db.execute("UPDATE experiments SET payload=? WHERE id=?", (encode(new), eid))
+            p.log("record_prediction", eid, old, new)
+        return ids
 
     @reversible
     def save_record_predictions(self, report):
@@ -367,9 +448,14 @@ class PlannerService:
     def commit_batch(self, batch):
         p = self.project
         if len(batch["candidates"]) > batch["request"]["n"]: raise ValidationError("批次超过总配额")
+        if "transfer" in batch and not batch["candidates"]:
+            raise ValidationError("本批没有可保存的跨机台候选")
         for candidate in batch["candidates"]: p.template.validate_conditions(candidate["conditions"])
         with p.transaction(batch["revision"]):
             saved_batch = copy.deepcopy(batch)
+            transfer_config = p.transfer_config() if "transfer" in saved_batch else None
+            if "transfer" in saved_batch and (not transfer_config or transfer_config["id"] != saved_batch["transfer"]["config_id"]):
+                raise ValidationError("迁移配置已变化，请重新生成本批")
             saved_batch["template_snapshot"] = p.template.data
             cursor = p.db.execute("INSERT INTO batches(revision,payload) VALUES(?,?)", (p.revision, encode(saved_batch)))
             bid = cursor.lastrowid
@@ -382,6 +468,12 @@ class PlannerService:
                         model=saved_batch["request"].get("model"), seed=saved_batch["request"].get("seed"),
                         revision=batch["revision"], source="recommendation", saved_at=now(), record_uid=record["record_uid"])
                     self._refresh_prediction_score(record)
+                if "transfer_bridge" in candidate:
+                    record["transfer_bridge"] = copy.deepcopy(candidate["transfer_bridge"])
+                if "transfer" in saved_batch and saved_batch["stage"] == "model_driven":
+                    self._freeze_transfer_pair(record, config=transfer_config, prediction=candidate.get("prediction"),
+                                               baseline=candidate.get("target_baseline"), metadata=saved_batch,
+                                               seed=saved_batch["request"]["seed"], revision=batch["revision"])
                 for name in ("repeat_of","baseline_id","cross_members"):
                     if name in candidate:record[name]=candidate[name]
                 for ref in ("repeat_of", "baseline_id"):

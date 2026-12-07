@@ -113,6 +113,7 @@ class PythonWindow(MainWindow):
         utilities=QHBoxLayout();layout.addLayout(utilities)
         for text,callback in (("导入 CSV / Excel",self.import_data),("下载导入 CSV / Excel 模板",self.download_import_template),("导出实验记录",self.export_data),("一致性备份",self.backup)):
             button(text,lambda checked=False,f=callback:self.guard(f),utilities)
+        button("机台迁移", lambda: self.guard(self.open_transfer), utilities)
 
         analysis_page = QWidget()
         analysis_layout = QVBoxLayout(analysis_page)
@@ -142,6 +143,7 @@ class PythonWindow(MainWindow):
         self.analyze_button = QPushButton("按「下一批实验」所选模型预测 / 绘图")
         self.analyze_button.clicked.connect(lambda: self.guard(self.start_analysis))
         analysis_layout.addWidget(self.analyze_button)
+        button("机台迁移 / 新机预测", lambda: self.guard(self.open_transfer), analysis_layout)
         button("取消分析", self.cancel_analysis, analysis_layout)
         button("导出预测 / 图线 Excel 数据", lambda:self.guard(self.export_analysis_data), analysis_layout)
         self.analysis_output = QPlainTextEdit()
@@ -182,6 +184,7 @@ class PythonWindow(MainWindow):
         self.record_prediction_button = button("预测并记录上次预测（所选 / 全部）", lambda:self.guard(self.start_record_prediction), prediction_actions)
         self.prediction_scores_button = button("查看上次预测 / 回填评分", lambda:self.guard(self.show_prediction_scores), prediction_actions)
         button("取消记录预测", self.cancel_analysis, prediction_actions)
+        button("机台迁移 / 新机预测", lambda: self.guard(self.open_transfer), prediction_actions)
         self.record_prediction_status = QLabel("推荐实验自动保留预测；手动记录可先预测并记录，再回填测量值评分。")
         self.record_prediction_status.setWordWrap(True); self.tabs.widget(0).layout().insertWidget(3, self.record_prediction_status)
         self.build_workspace()
@@ -440,6 +443,18 @@ class PythonWindow(MainWindow):
         request = self.point_prediction.request(project.template)
         request.update(model=self.model.currentData(), seed=self.seed.value())
         self.start_analysis_task(project, request, "points")
+
+    def open_transfer(self):
+        from experiment_planner.ui.transfer import TransferDialog
+        project = self.require_project()
+        ids = [int(self.table.item(row.row(), 0).text()) for row in self.table.selectionModel().selectedRows()]
+        revision = project.revision
+        dialog = TransferDialog(self, ids)
+        if ids:
+            dialog.tabs.setCurrentIndex(1)
+        dialog.exec()
+        if revision != project.revision:
+            self.refresh()
 
     def start_record_prediction(self):
         project = self.require_project()
@@ -774,8 +789,8 @@ class PythonWindow(MainWindow):
         remaining=self.n.value()-count-self.exploration_count.value()
         self.quota_hint.setText(f"名额预览：复测 {count} + 专门探索 {self.exploration_count.value()} + 常规新条件 {remaining} = 总数 {self.n.value()}。"+(" 名额超出，请调整。" if remaining<0 else " 数据不足时新条件均使用初始化策略。")+"\n整批优先让各允许变化参数出现不同取值；单/双变量限制每条新实验的变化项数，具体变量可逐条不同。覆盖后按原评分选择；无法覆盖时列出未变化参数。")
 
-    def select_items(self,title,items,selected):
-        dialog=QDialog(self);dialog.setWindowTitle(title);dialog.resize(480,500);layout=QVBoxLayout(dialog);choices=QListWidget();layout.addWidget(choices)
+    def select_items(self,title,items,selected,*,parent=None):
+        dialog=QDialog(parent or self);dialog.setWindowTitle(title);dialog.resize(480,500);layout=QVBoxLayout(dialog);choices=QListWidget();layout.addWidget(choices)
         for label,value in items:
             item=QListWidgetItem(label);item.setData(Qt.ItemDataRole.UserRole,value);item.setFlags(item.flags()|Qt.ItemFlag.ItemIsUserCheckable);item.setCheckState(Qt.CheckState.Checked if value in selected else Qt.CheckState.Unchecked);choices.addItem(item)
         actions=chinese_buttons(QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel));layout.addWidget(actions);actions.accepted.connect(dialog.accept);actions.rejected.connect(dialog.reject)

@@ -17,6 +17,9 @@ def _run(connection, snapshot, request, operation):
             elif operation == "importance":
                 from experiment_planner.application.importance import analyze_importance
                 result = analyze_importance(snapshot, request)
+            elif operation == "transfer":
+                from experiment_planner.application.transfer import run_transfer
+                result = run_transfer(snapshot, request)
             else:
                 from experiment_planner.engine.planner import generate
                 result = generate(snapshot, request)
@@ -40,7 +43,7 @@ class CalculationTask:
     active = set()
 
     def __init__(self, project, request, operation="generate"):
-        if operation not in ("generate", "analyze", "importance"):
+        if operation not in ("generate", "analyze", "importance", "transfer"):
             raise ValidationError("未知计算操作")
         self.operation = operation
         self.key = str(project.path)
@@ -48,7 +51,7 @@ class CalculationTask:
         self.lock=FileLock(self.key+".generate.lock")
         try:self.lock.acquire(timeout=0)
         except Timeout as exc:raise ValidationError("另一个程序窗口正在为本项目生成实验") from exc
-        try:snapshot = project.snapshot()
+        try:snapshot = project.snapshot(include_transfer=True) if operation == "transfer" else project.snapshot()
         except BaseException:
             self.lock.release();raise
         context = mp.get_context("spawn")

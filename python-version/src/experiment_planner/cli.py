@@ -65,6 +65,31 @@ def dispatch(args):
         if args.command == "predict":
             from experiment_planner.application.analysis import analyze
             return analyze(project.snapshot(), read_json(args.request))
+        if args.command.startswith("transfer-"):
+            from experiment_planner.application.transfer import read_source, run_transfer, comparison_report
+            if args.command == "transfer-scores":
+                return comparison_report(project)
+            request = read_json(args.request)
+            if args.command == "transfer-config":
+                revision = project.revision
+                source = read_source(args.source, project.uid, request.pop("source_ids", None))
+                if "calibration_ids" in request:
+                    request["calibration_uids"] = [project.experiment(eid).get("record_uid") for eid in request.pop("calibration_ids")]
+                config = service.save_transfer_config(source, request, expected_revision=revision)
+                return {"revision": project.revision, "config_id": config["id"], "source_revision": source["revision"]}
+            snapshot = project.snapshot(include_transfer=True)
+            if "experiment_ids" in request and request.get("operation") == "predict":
+                by_id = {r["id"]: r for r in snapshot["experiments"]}
+                rows = [by_id[eid] for eid in request.pop("experiment_ids")]
+                request["conditions"] = [r["actual"] for r in rows]
+                request["source_experiments"] = [{"experiment_id": r["id"], "record_uid": r.get("record_uid")} for r in rows]
+            result = run_transfer(snapshot, request)
+            if args.commit:
+                if request["operation"] == "predict":
+                    result["recorded_ids"] = service.save_transfer_predictions(result)
+                else:
+                    result["saved_batch_id"], result["experiment_ids"] = service.commit_batch(result)
+            return result
         if args.command in ("predict-records", "scores"):
             ids = [int(value.strip()) for value in args.ids.split(",") if value.strip()] if args.ids else None
             if args.command == "scores":
@@ -98,7 +123,7 @@ def main(argv=None):
     create.add_argument("--template", type=Path)
     builtin = sub.add_parser("builtin-template", help="导出内置模板，供编辑和复制")
     builtin.add_argument("output", type=Path)
-    for name in ("records", "history", "template", "record", "import", "export", "backup", "recommend", "predict", "importance", "predict-records", "scores"):
+    for name in ("records", "history", "template", "record", "import", "export", "backup", "recommend", "predict", "importance", "predict-records", "scores", "transfer-config", "transfer-run", "transfer-scores"):
         command = sub.add_parser(name)
         command.add_argument("project", type=Path)
         if name == "template":
@@ -123,6 +148,12 @@ def main(argv=None):
             command.add_argument("--output", type=Path, help="可选导出 XLSX / CSV")
         if name in ("predict-records", "scores"):
             command.add_argument("--ids", help="逗号分隔的实验编号；省略时为全部实验")
+        if name == "transfer-config":
+            command.add_argument("source", type=Path, help="只读的旧机 SQLite 项目")
+        if name in ("transfer-config", "transfer-run"):
+            command.add_argument("request", type=Path, help="迁移配置或桥接 / 预测 / 推荐 JSON")
+        if name == "transfer-run":
+            command.add_argument("--commit", action="store_true", help="将候选批次或事前对比保存到新机项目")
     args = parser.parse_args(argv)
     try:
         print(json.dumps(dispatch(args), ensure_ascii=False, indent=2, allow_nan=False))
