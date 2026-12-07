@@ -1,5 +1,13 @@
 # Python 源码版验证报告
 
+## 跨机台迁移与新机预测 · 2026-12-07
+
+功能提交 `7be3919` 的回归在 Linux、Python 3.12.3 和 Qt offscreen 完成。单元与集成全量运行通过 499 项，随后最终迁移专项通过 8 项，桌面回归分两组通过 46 项与 97 项。专项与全量测试的重叠项只用于复核。用合成双机数据走完 CLI 配置、预测、事前保存与回填评分，预期约 13 nm 的新机点得到 **12.9999 nm** 的预测。真实工艺迁移精度由后续新机数据验证。
+
+复现迁移专项时，在 `python-version/` 执行 `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q -p no:cacheprovider tests/integration/test_machine_transfer.py tests/gui/test_machine_transfer_ui.py`。用例覆盖新旧设定的换算、源文件移走后继续使用快照、窄窗口选点、偏移和斜率校正、覆盖外回退、派生指标、事前对比、条件变更、桌面后台进程及 Excel 导出。[机台迁移与新机预测](../src/experiment_planner/resources/help/使用说明.md#机台迁移与新机预测)
+
+补充操作说明和离线入口后，迁移集成测试与桌面迁移、原有离线帮助回归共 10 项通过。迁移窗口按钮已验证能直接打开内置帮助的“机台迁移与新机预测”章节，且该窗口仍能完成真实后台进程预测、回填评分和 Excel 导出。
+
 ## 保存上次预测与测量回填评分 · 2026-10-27
 
 完成 **634 项不同测试，全部通过，0 失败、0 错误、0 跳过**：全部单元/集成 492 项、全部界面 142 项。新增 52 项（22 单元、21 集成、9 界面），重复专项与界面复查不重复计数。所有最终分组进程退出码均为 0；[去重汇总](evidence/prediction-scoring-2026-10-27/test-summary.json)保留各组结果。环境为本目录独立 `.venv`、Linux / Python 3.12.3 / Qt offscreen。

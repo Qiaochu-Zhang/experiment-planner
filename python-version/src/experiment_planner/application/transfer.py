@@ -9,6 +9,7 @@ from experiment_planner.storage.project import Project
 
 
 def read_source(path, target_uid, ids=None):
+    """Capture the source training inputs from one read-only project revision."""
     with Project(path, read_only=True) as project:
         if project.uid == target_uid:
             raise ValidationError("请选择另一个项目作为旧机来源；当前项目及其同源备份属于新机")
@@ -90,6 +91,7 @@ def predict_transfer(snapshot, request, fit):
                 predictions[index] = row
     baseline, baseline_data, fallback_reason = predict_baseline(
         nominal, snapshot["experiments"], conditions, request["model"], request["seed"],
+        # Requested records stay out of the comparison model's training data.
         excluded=[ref["experiment_id"] for ref in references or []],
     )
     return {"revision": snapshot["revision"], "template_version": template.data["template_version"],
@@ -196,6 +198,7 @@ def run_transfer(snapshot, request):
 
 
 def comparison_report(project):
+    """Evaluate frozen predictions and aggregate only model pairs scored on the same run."""
     groups = {}
     rows = []
     for record in project.experiments():

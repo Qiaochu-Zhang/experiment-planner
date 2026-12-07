@@ -13,6 +13,7 @@ from experiment_planner.domain.errors import ValidationError
 from experiment_planner.domain.template import Template
 from experiment_planner.domain.transfer import modeled_inputs, numeric_field, shared_coordinates
 from experiment_planner.ui.conditions import ConditionsForm
+from experiment_planner.ui.help import show_help
 from experiment_planner.ui.messages import exception_diagnostic, user_error
 from experiment_planner.worker.process import CalculationTask
 
@@ -41,6 +42,7 @@ class TransferDialog(QDialog):
         self.status = QLabel("保存配置和结果后，关闭此窗口，在主窗口按 Ctrl+S 写入新机项目文件。")
         self.status.setWordWrap(True)
         bar.addWidget(self.status, 1)
+        self.button(bar, "迁移操作说明", lambda: show_help("machine_transfer", self))
         self.button(bar, "关闭", self.reject)
         self.populate(self.project.transfer_config())
         self.finished.connect(self.cancel)

@@ -109,6 +109,7 @@ class PlannerService:
             record["prediction_evaluation"] = evaluate_record(template or self.project.template, record, snapshot)
 
     def save_transfer_config(self, source, draft, *, expected_revision):
+        """Pin the selected source data and mapping in an atomic target-project revision."""
         from experiment_planner.application.transfer import prepare_config
 
         p = self.project
@@ -130,6 +131,7 @@ class PlannerService:
         return config
 
     def _freeze_transfer_pair(self, record, *, config, prediction, baseline, metadata, seed, revision):
+        """Attach contemporaneous predictions to an as-yet unmeasured target run."""
         p = self.project
         transfer = metadata["transfer"]
         if not config or transfer["config_id"] != config["id"]:

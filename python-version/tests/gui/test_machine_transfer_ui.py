@@ -2,12 +2,13 @@ import time
 
 import pytest
 from openpyxl import load_workbook
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QFileDialog, QPushButton
 
 from experiment_planner.application.service import PlannerService
 from experiment_planner.domain.template import Template
 from experiment_planner.storage.project import Project
 from experiment_planner.ui.desktop import PythonWindow
+from experiment_planner.ui.help import HelpDialog
 from experiment_planner.ui.transfer import TransferDialog
 
 
@@ -40,6 +41,19 @@ def test_transfer_dialog_real_worker_saves_scores_and_exports(qt_application, mo
         eid = window.service.add_record({"power": 12}, {}, status="pending")
         dialog = TransferDialog(window, [eid])
         try:
+            help_sections = []
+
+            def capture_help(help_dialog):
+                help_sections.append((help_dialog.topics.currentItem().text(),
+                                      help_dialog.browser.textCursor().block().text()))
+                return 0
+
+            monkeypatch.setattr(HelpDialog, "exec", capture_help)
+            help_button = next(button for button in dialog.findChildren(QPushButton)
+                               if button.text() == "迁移操作说明")
+            help_button.click()
+            assert help_sections == [("机台迁移与新机预测", "机台迁移与新机预测")]
+
             monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(source_path), ""))
             dialog.open_source()
             dialog.inputs.item(0, 6).setText(".5")

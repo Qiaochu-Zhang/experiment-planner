@@ -139,7 +139,11 @@ def shared_coordinates(condition, inputs, side):
 
 
 class HistoricalSupport:
-    """A point must be near an actual joint condition and inside observed per-axis limits."""
+    """Require observed per-axis limits and a single historical neighbor.
+
+    The largest axis difference in tolerance units determines whether that same
+    neighbor meets every tolerance at once.
+    """
 
     def __init__(self, coordinates, tolerances):
         self.points = tuple(dict.fromkeys(coordinates))

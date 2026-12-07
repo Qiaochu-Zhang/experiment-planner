@@ -24,6 +24,8 @@ class SourceResponse(Model):
         super().__init__()
         self.model = model
         self.scale = scale
+        # Compose target decoding, the shared-coordinate mapping, and source encoding.
+        # Fixed source fields already have their encoded values in the affine bias.
         matrix = torch.zeros((target.width, source.width), dtype=DTYPE)
         bias = source.encode([{f["name"]: f.get("fixed_value", None)
                               if "fixed_value" in f else
@@ -74,7 +76,11 @@ def factor_psd(covariance):
 
 
 class CalibratedResponse(Model):
-    """Universal kriging with the source posterior as a prior and a shared bias term."""
+    """Condition the source posterior on bridge data with an uncertain calibration trend.
+
+    The trend adds a constant and, in linear mode, a coefficient on the centered
+    source mean. The source covariance supplies the correlated residual model.
+    """
 
     def __init__(self, source, coords, cells, method):
         super().__init__()
@@ -93,6 +99,7 @@ class CalibratedResponse(Model):
             residual = (y - mean).unsqueeze(-1)
             errors = [measurement_std(cell) for cell in cells]
             if any(value is None for value in errors):
+                # Estimate only the missing observation variances from bridge residuals.
                 unexplained = residual - design @ torch.linalg.lstsq(design, residual).solution
                 estimated = unexplained.square().sum() / max(1, len(cells) - design.shape[-1])
             else:
@@ -142,6 +149,7 @@ class CalibratedResponse(Model):
         solved_cross = torch.cholesky_solve(cross.mT, self.covariance_factor.expand(*cross.shape[:-2], n, n))
         q = self.trend_factor.shape[-1]
         solved_trend = torch.cholesky_solve(trend_residual.mT, self.trend_factor.expand(*cross.shape[:-2], q, q))
+        # Conditioning reduces source covariance. Estimating the trend adds uncertainty back.
         covariance = prior_covariance - cross @ solved_cross + trend_residual @ solved_trend
         factor = TriangularLinearOperator(factor_psd(covariance))
         result = GPyTorchPosterior(MultivariateNormal(mean, CholLinearOperator(factor)))
